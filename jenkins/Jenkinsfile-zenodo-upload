@@ -83,7 +83,7 @@ pipeline {
             }
         }
 
-        ── 3. Zip the versioned download directory ──────────────────────────
+        // ── 3. Zip the versioned download directory ──────────────────────────
         stage('Zip download directory') {
             steps {
                 script {
