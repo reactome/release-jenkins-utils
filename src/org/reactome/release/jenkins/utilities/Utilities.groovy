@@ -201,6 +201,70 @@ def backUpCuratorGraphDatabase(Map config, String stepName, String beforeOrAfter
 }
 
 /**
+ * Helper method for backing up the release graph database, which runs on the Jenkins server itself as the
+ * 'neo4j' system service. It stops Neo4j, dumps the database, restarts Neo4j, waits for it to accept connections
+ * so the stages after it can use the database straight away, and gzips the dump in the current directory. The dump
+ * is named like those of takeDatabaseDumpAndGzip, so cleanUpAndArchiveBuildFiles moves it to the step's 'databases'
+ * folder on S3 without it being listed as a data file.
+ * @param stepName - Name of release step currently being run
+ * @param beforeOrAfter - Either 'before' or 'after' strings, denoting when the dump is being taken in the process.
+ * @param databaseName - Name of the Neo4j database to dump (defaults to 'graph.db')
+ * @return - String, name of the gzipped dump file (eg: graph.db_95_before_orthoinference_2025-01-01-120000.dump.gz)
+ */
+def takeGraphDatabaseDumpAndGzip(String stepName, String beforeOrAfter, String databaseName = "graph.db") {
+    def timestamp = getTimestamp()
+    def releaseVersion = getReleaseVersion()
+    def databaseFilename = "${databaseName}_${releaseVersion}_${beforeOrAfter}_${stepName}_${timestamp}.dump"
+
+    // neo4j-admin dump requires the database to be offline.
+    sh "sudo service neo4j stop"
+    try {
+        sh "sudo neo4j-admin dump --database=${databaseName} --to=${databaseFilename}"
+    } finally {
+        // Always bring Neo4j back up, even if the dump failed.
+        sh "sudo service neo4j start"
+    }
+    waitForGraphDatabase()
+    sh "gzip -f ${databaseFilename}"
+    return "${databaseFilename}.gz"
+}
+
+/**
+ * Helper method for waiting until the release graph database on the Jenkins server accepts connections, using the
+ * 'neo4jUsernamePassword' credentials. 'service neo4j start' can return before Neo4j does, so call this after
+ * starting it and before anything that connects to it. An error is thrown if Neo4j does not answer within 5 minutes.
+ */
+def waitForGraphDatabase() {
+    withCredentials([usernamePassword(credentialsId: 'neo4jUsernamePassword', passwordVariable: 'pass', usernameVariable: 'user')]) {
+        timeout(time: 5, unit: 'MINUTES') {
+            waitUntil(initialRecurrencePeriod: 5000) {
+                // Single-quoted so the credentials are taken from the environment rather than interpolated by Groovy.
+                sh(script: 'cypher-shell -u $user -p $pass "RETURN 1;"', returnStatus: true) == 0
+            }
+        }
+    }
+}
+
+/**
+ * Helper method for running a Cypher file against the release graph database on the Jenkins server, using the
+ * 'neo4jUsernamePassword' credentials, then waiting for any indexes it creates to come online.
+ * @param cypherFile - Path of the Cypher file to run, relative to the current directory
+ * @param awaitIndexesSeconds - How long to wait for the indexes to come online before failing
+ */
+def runCypherFileOnGraphDatabase(String cypherFile, int awaitIndexesSeconds) {
+    waitForGraphDatabase()
+    withCredentials([usernamePassword(credentialsId: 'neo4jUsernamePassword', passwordVariable: 'pass', usernameVariable: 'user')]) {
+        // The credentials are passed through the environment rather than interpolated by Groovy,
+        // so the commands that use them are single-quoted.
+        withEnv(["CYPHER_FILE=${cypherFile}", "AWAIT_INDEXES_SECONDS=${awaitIndexesSeconds}"]) {
+            sh 'cypher-shell -u $user -p $pass -f "$CYPHER_FILE"'
+            // Indexes build in the background, so wait for them to come online.
+            sh 'cypher-shell -u $user -p $pass "CALL db.awaitIndexes($AWAIT_INDEXES_SECONDS);"'
+        }
+    }
+}
+
+/**
  * Method for storing a graph database folder into a tar archive.
  * @param graphDbFolder - String, name of graph db folder being archived
  * @param stepName - String, name of step that is being run currently. The archive will use it in its name.
