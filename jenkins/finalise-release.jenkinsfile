@@ -13,9 +13,7 @@ pipeline {
                     utils.checkUpstreamBuildsSucceeded("File-Generation/job/DownloadDirectory/")
                     utils.checkUpstreamBuildsSucceeded("File-Generation/job/DataExport/")
                     utils.checkUpstreamBuildsSucceeded("File-Generation/job/DiagramConverter/")
-                    utils.checkUpstreamBuildsSucceeded("File-Generation/job/DiagramExporter/")
                     utils.checkUpstreamBuildsSucceeded("File-Generation/job/EventPDF/")
-                    utils.checkUpstreamBuildsSucceeded("File-Generation/job/FireworksLayout/")
                     utils.checkUpstreamBuildsSucceeded("File-Generation/job/InteractionExporter/")
                     utils.checkUpstreamBuildsSucceeded("File-Generation/job/SBMLExporter/")
                 }
