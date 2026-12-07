@@ -116,7 +116,7 @@ pipeline {
 
 					def dataFiles = ["/home/awright/intact/intact-micluster.txt"]
 					def logFiles = ["graph-importer/parser-messages.txt", "graph-importer/logs/*", "graph-qa/logs/*", "graph-qa/reports/*"]
-					def foldersToDelete = ["graph-importer*", "graph-/home/awright/intact/intact-micluster.txtqa*","release-jenkins-utils*"]
+					def foldersToDelete = ["graph-importer*", "graph-qa*","release-jenkins-utils*"]
 
 					utils.cleanUpAndArchiveBuildFiles("graph_db_analysis_core", dataFiles, logFiles, foldersToDelete)
 				}
