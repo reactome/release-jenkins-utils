@@ -239,11 +239,12 @@ def waitForGraphDatabase() {
         timeout(time: 5, unit: 'MINUTES') {
             waitUntil(initialRecurrencePeriod: 5000) {
                 // Single-quoted so the credentials are taken from the environment rather than interpolated by Groovy.
-                sh(script: 'cypher-shell -u $user -p $pass "RETURN 1;"', returnStatus: true) == 0
+                sh(script: 'NEO4J_USERNAME="$user" NEO4J_PASSWORD="$pass" cypher-shell "RETURN 1;"', returnStatus: true) == 0
             }
         }
     }
 }
+
 
 /**
  * Helper method for running a Cypher file against the release graph database on the Jenkins server, using the
@@ -257,9 +258,10 @@ def runCypherFileOnGraphDatabase(String cypherFile, int awaitIndexesSeconds) {
         // The credentials are passed through the environment rather than interpolated by Groovy,
         // so the commands that use them are single-quoted.
         withEnv(["CYPHER_FILE=${cypherFile}", "AWAIT_INDEXES_SECONDS=${awaitIndexesSeconds}"]) {
-            sh 'cypher-shell -u $user -p $pass -f "$CYPHER_FILE"'
+            sh 'NEO4J_USERNAME="$user" NEO4J_PASSWORD="$pass" cypher-shell -f "$CYPHER_FILE"'
+
             // Indexes build in the background, so wait for them to come online.
-            sh 'cypher-shell -u $user -p $pass "CALL db.awaitIndexes($AWAIT_INDEXES_SECONDS);"'
+            sh 'NEO4J_USERNAME="$user" NEO4J_PASSWORD="$pass" cypher-shell "CALL db.awaitIndexes($AWAIT_INDEXES_SECONDS);"'
         }
     }
 }
