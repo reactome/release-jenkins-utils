@@ -206,6 +206,13 @@ def backUpCuratorGraphDatabase(Map config, String stepName, String beforeOrAfter
  * so the stages after it can use the database straight away, and gzips the dump in the current directory. The dump
  * is named like those of takeDatabaseDumpAndGzip, so cleanUpAndArchiveBuildFiles moves it to the step's 'databases'
  * folder on S3 without it being listed as a data file.
+ *
+ * Neo4j 3.x and 4.x only: it uses their 'neo4j-admin dump' (Neo4j 5 has 'neo4j-admin database dump'), and stops
+ * with an error before touching Neo4j on any other version. Neo4j is offline while the dump runs, so don't run
+ * this while another job uses the release graph database.
+ *
+ * The Jenkins account's sudo rules must allow 'service neo4j', 'mv', 'chown' and 'rmdir', and 'neo4j-admin' and
+ * 'mktemp' run as the 'neo4j' user ('sudo -u neo4j').
  * @param stepName - Name of release step currently being run
  * @param beforeOrAfter - Either 'before' or 'after' strings, denoting when the dump is being taken in the process.
  * @param databaseName - Name of the Neo4j database to dump (defaults to 'graph.db')
@@ -216,13 +223,40 @@ def takeGraphDatabaseDumpAndGzip(String stepName, String beforeOrAfter, String d
     def releaseVersion = getReleaseVersion()
     def databaseFilename = "${databaseName}_${releaseVersion}_${beforeOrAfter}_${stepName}_${timestamp}.dump"
 
+    // Checked before Neo4j is stopped, so a server on another version is never left with its database down.
+    def adminVersion = sh(script: "neo4j-admin --version", returnStdout: true).trim()
+    if (!(adminVersion =~ /\b[34]\.\d/)) {
+        error("takeGraphDatabaseDumpAndGzip uses Neo4j 3/4's 'neo4j-admin dump', but this server has '${adminVersion}'. " +
+            "Neo4j 5 uses 'neo4j-admin database dump <database> --to-path=<folder>'.")
+    }
+
+    def dumpError = null
     // neo4j-admin dump requires the database to be offline.
     sh "sudo service neo4j stop"
     try {
-        sh "sudo neo4j-admin dump --database=${databaseName} --to=${databaseFilename}"
-    } finally {
-        // Always bring Neo4j back up, even if the dump failed.
+        // 'service neo4j status' exits 0 only while Neo4j is running.
+        sh "if sudo service neo4j status >/dev/null 2>&1; then echo 'Neo4j is still running: not dumping'; exit 1; fi"
+        // Run as the 'neo4j' user, not root: as root, neo4j-admin can leave root-owned files in Neo4j's own folders,
+        // which the service, running as 'neo4j', then cannot open, and Neo4j does not start again. The dump goes to a
+        // folder of the neo4j user's own, and is then moved here and given to the Jenkins account.
+        def dumpDir = sh(script: "sudo -u neo4j mktemp -d", returnStdout: true).trim()
+        sh "sudo -u neo4j neo4j-admin dump --database=${databaseName} --to=${dumpDir}/${databaseFilename}"
+        sh "sudo mv ${dumpDir}/${databaseFilename} . && sudo chown \$(id -u):\$(id -g) ${databaseFilename} && sudo rmdir ${dumpDir}"
+    } catch (e) {
+        dumpError = e
+    }
+    // Always bring Neo4j back up, even if the dump failed; and if both fail, say so for both, rather than the
+    // restart's error alone.
+    try {
         sh "sudo service neo4j start"
+    } catch (e) {
+        if (dumpError) {
+            error("The dump failed (${dumpError.message}), and Neo4j could not be started again (${e.message})")
+        }
+        throw e
+    }
+    if (dumpError) {
+        throw dumpError
     }
     waitForGraphDatabase()
     sh "gzip -f ${databaseFilename}"
