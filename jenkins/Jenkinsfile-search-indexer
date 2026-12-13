@@ -40,7 +40,7 @@ pipeline{
 					def releaseVersion = utils.getReleaseVersion()
 					withCredentials([usernamePassword(credentialsId: 'neo4jUsernamePassword', passwordVariable: 'neo4jPass', usernameVariable: 'neo4jUser')]){
 						withCredentials([usernamePassword(credentialsId: 'solrUsernamePassword', passwordVariable: 'solrPass', usernameVariable: 'solrUser')]){
-							sh "./scripts/run-indexer.sh solrpass=${solrPass} neo4jpass=${neo4jPass} iconsdir=${env.ICONS_ABS_PATH} ehlddir=${env.ABS_DOWNLOAD_PATH}/${releaseVersion}/ehld/ maildest=${env.RELEASE_DEVELOPER_EMAIL}"
+							sh "./scripts/run-indexer.sh solrpass=\"\$solrPass\" neo4jpass=\"\$neo4jPass\" iconsdir=${env.ICONS_ABS_PATH} ehlddir=${env.ABS_DOWNLOAD_PATH}/${releaseVersion}/ehld/ maildest=${env.RELEASE_DEVELOPER_EMAIL}"
 						}
 					}
 				}
@@ -52,8 +52,8 @@ pipeline{
             steps{
                 script{
                     withCredentials([usernamePassword(credentialsId: 'solrUsernamePassword', passwordVariable: 'solrPass', usernameVariable: 'solrUser')]){
-                        sh "curl --user ${solrUser}:${solrPass} 'http://localhost:8983/solr/reactome/update?optimize=true&maxSegments=1'"
-                        sh "curl --user ${solrUser}:${solrPass} 'http://localhost:8983/solr/target/update?optimize=true&maxSegments=1'"
+                        sh "curl --user \"\$solrUser:\$solrPass\" 'http://localhost:8983/solr/reactome/update?optimize=true&maxSegments=1'"
+                        sh "curl --user \"\$solrUser:\$solrPass\" 'http://localhost:8983/solr/target/update?optimize=true&maxSegments=1'"
                     }""
                 }
             }
