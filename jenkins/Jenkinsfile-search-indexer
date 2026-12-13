@@ -77,11 +77,55 @@ pipeline{
 		        }
 		    }
 		}
-		// Uses 'changeSiteMapFiles.sh' script to move site_map files to proper location and set appropriate permissions.
-		stage('Post: Update sitemap files and restart Solr') {
+		// Uploads the sitemap files the indexer wrote (sitemapindex.xml and sitemap_N.txt.gz, unchanged) to the
+		// download site's <release>/sitemap/ folder; the website answers /sitemapindex.xml and /sitemap/ from there.
+		// S3_DOWNLOAD_SITE_URL, a Jenkins global variable, names the download site's bucket as s3://<bucket>.
+		// Each file's content type is set (application/xml, application/gzip) and no Content-Encoding is,
+		// so crawlers get the gzip files themselves. Then restarts Solr, as before.
+		stage('Post: Upload sitemap files to the download site and restart Solr') {
 		    steps{
 		        script{
-				sh "sudo bash scripts/changeSiteMapFiles.sh"
+				def releaseVersion = utils.getReleaseVersion()
+				withEnv(["RELEASE_VERSION=${releaseVersion}", "BUILD_START_MS=${currentBuild.startTimeInMillis}"]) {
+					sh '''#!/bin/bash
+set -euo pipefail
+fail() { echo "sitemaps: $*" >&2; exit 1; }
+[[ ${S3_DOWNLOAD_SITE_URL:-} =~ ^s3://[a-z0-9][a-z0-9.-]*[a-z0-9]$ ]] ||
+	fail "the Jenkins variable S3_DOWNLOAD_SITE_URL must name the download site's bucket, as s3://<bucket>"
+[[ $RELEASE_VERSION =~ ^[1-9][0-9]*$ ]] || fail "release version '$RELEASE_VERSION' is not a number"
+bucket=${S3_DOWNLOAD_SITE_URL#s3://}
+prefix=$RELEASE_VERSION/sitemap
+
+shopt -s nullglob
+parts=(sitemap_*.txt.gz)
+[ -s sitemapindex.xml ] || fail "the indexer wrote no sitemapindex.xml"
+(( ${#parts[@]} > 0 )) || fail "the indexer wrote no sitemap_N.txt.gz"
+# Written by this build, never a file left behind by an earlier one.
+for f in sitemapindex.xml "${parts[@]}"; do
+	(( $(stat -c %Y "$f") * 1000 >= BUILD_START_MS )) || fail "$f is older than this build"
+done
+# The index names exactly these files, and each is a whole gzip file.
+(( $(grep -c '<loc>' sitemapindex.xml) == ${#parts[@]} )) ||
+	fail "sitemapindex.xml names $(grep -c '<loc>' sitemapindex.xml) files, but ${#parts[@]} were written"
+for f in "${parts[@]}"; do
+	grep -qF "/sitemap/$f</loc>" sitemapindex.xml || fail "sitemapindex.xml does not name $f"
+	gzip -t "$f" || fail "$f is not a whole gzip file"
+done
+
+# The parts first, the index last, so the index never names a file not yet there.
+upload() {
+	aws s3 cp --no-progress --no-guess-mime-type --content-type "$2" "$1" "s3://$bucket/$prefix/$1"
+	read -r etag type encoding < <(aws s3api head-object --bucket "$bucket" --key "$prefix/$1" --query '[ETag,ContentType,ContentEncoding]' --output text)
+	[ "$type" = "$2" ] || fail "$prefix/$1 has content type $type, not $2"
+	[ "$encoding" = None ] || fail "$prefix/$1 has Content-Encoding $encoding"
+	[ "$(printf '%s' "$etag" | tr -d '"')" = "$(md5sum < "$1" | cut -d' ' -f1)" ] || fail "$prefix/$1 differs from the file written"
+}
+for f in "${parts[@]}"; do upload "$f" application/gzip; done
+upload sitemapindex.xml application/xml
+echo "sitemaps: ${#parts[@]} files and sitemapindex.xml uploaded to $prefix/ on the download site"
+rm -f sitemapindex.xml "${parts[@]}"
+'''
+				}
 				sh "sudo service solr stop"
 				sh "sudo service solr start"
 		        }
