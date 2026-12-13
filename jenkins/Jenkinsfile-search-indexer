@@ -77,12 +77,34 @@ pipeline{
 		        }
 		    }
 		}
+		// Restarts Solr after the indexing.
+		stage('Post: Restart Solr') {
+		    steps{
+		        script{
+				sh "sudo service solr stop"
+				sh "sudo service solr start"
+		        }
+		    }
+		}
+		// Archive everything on S3.
+		stage('Post: Archive Outputs'){
+			steps{
+				script{
+					def releaseVersion = utils.getReleaseVersion()
+					def dataFiles = ["ebeye.xml", "ebeyecovid.xml", "icons-v${releaseVersion}.tar"]
+					def logFiles = []
+					def foldersToDelete = []
+					utils.cleanUpAndArchiveBuildFiles("search_indexer", dataFiles, logFiles, foldersToDelete)
+				}
+			}
+		}
 		// Uploads the sitemap files the indexer wrote (sitemapindex.xml and sitemap_N.txt.gz, unchanged) to the
 		// download site's <release>/sitemap/ folder; the website answers /sitemapindex.xml and /sitemap/ from there.
-		// S3_DOWNLOAD_SITE_URL, a Jenkins global variable, names the download site's bucket as s3://<bucket>.
-		// Each file's content type is set (application/xml, application/gzip) and no Content-Encoding is,
-		// so crawlers get the gzip files themselves. Then restarts Solr, as before.
-		stage('Post: Upload sitemap files to the download site and restart Solr') {
+		// The last stage, so a sitemap problem never affects search or the archive. Each file's content type is set
+		// (application/xml, application/gzip) and no Content-Encoding is, so crawlers get the gzip files themselves.
+		// The AWS CLI runs in its official image, pinned by version and digest (the one WebsiteAngular's
+		// deploy/release/tool-images.env names), with the same credentials the host's aws uses.
+		stage('Post: Upload sitemap files to the download site') {
 		    steps{
 		        script{
 				def releaseVersion = utils.getReleaseVersion()
@@ -90,10 +112,9 @@ pipeline{
 					sh '''#!/bin/bash
 set -euo pipefail
 fail() { echo "sitemaps: $*" >&2; exit 1; }
-[[ ${S3_DOWNLOAD_SITE_URL:-} =~ ^s3://[a-z0-9][a-z0-9.-]*[a-z0-9]$ ]] ||
-	fail "the Jenkins variable S3_DOWNLOAD_SITE_URL must name the download site's bucket, as s3://<bucket>"
+aws_image=amazon/aws-cli:2.42.3@sha256:271de464e935f765aa2afb6ec69881e9f4a9afd3e978214a2b5f5ddcbbc161b5
+bucket=download.reactome.org
 [[ $RELEASE_VERSION =~ ^[1-9][0-9]*$ ]] || fail "release version '$RELEASE_VERSION' is not a number"
-bucket=${S3_DOWNLOAD_SITE_URL#s3://}
 prefix=$RELEASE_VERSION/sitemap
 
 shopt -s nullglob
@@ -112,13 +133,34 @@ for f in "${parts[@]}"; do
 	gzip -t "$f" || fail "$f is not a whole gzip file"
 done
 
-# The parts first, the index last, so the index never names a file not yet there.
+# The AWS CLI in its image: the workspace read-only at /work, the host's network (so the
+# instance's role is reachable), and the jenkins user's AWS files read-only when it has them,
+# as the host's aws would use them. No other host path, a read-only root, no capabilities.
+[[ $PWD != *,* && $HOME != *,* ]] || fail "the workspace or home path has a comma, which docker's --mount cannot take"
+creds=()
+if [ -d "$HOME/.aws" ]; then
+	creds=(--mount "type=bind,source=$HOME/.aws,target=/aws,readonly"
+		--env AWS_SHARED_CREDENTIALS_FILE=/aws/credentials --env AWS_CONFIG_FILE=/aws/config)
+fi
+run=(docker run --rm --pull never --network host --read-only --tmpfs /tmp --cap-drop ALL
+	--security-opt no-new-privileges --user "$(id -u):$(id -g)" --env HOME=/tmp
+	--env AWS_REGION --env AWS_DEFAULT_REGION "${creds[@]}"
+	--mount "type=bind,source=$PWD,target=/work,readonly" --workdir /work "$aws_image")
+aws() { "${run[@]}" "$@"; }
+docker pull --quiet "$aws_image" >/dev/null || fail "could not pull the AWS CLI's image"
+
+# The parts first, the index last, so the index never names a file not yet there. Each is read
+# back: its type, no encoding, and its ETag, which is the file's md5 for a single-part upload to
+# a bucket with S3-managed encryption (the download site's; a KMS-encrypted or multipart object's
+# is not, and stops here rather than passing unchecked).
 upload() {
 	aws s3 cp --no-progress --no-guess-mime-type --content-type "$2" "$1" "s3://$bucket/$prefix/$1"
 	read -r etag type encoding < <(aws s3api head-object --bucket "$bucket" --key "$prefix/$1" --query '[ETag,ContentType,ContentEncoding]' --output text)
 	[ "$type" = "$2" ] || fail "$prefix/$1 has content type $type, not $2"
 	[ "$encoding" = None ] || fail "$prefix/$1 has Content-Encoding $encoding"
-	[ "$(printf '%s' "$etag" | tr -d '"')" = "$(md5sum < "$1" | cut -d' ' -f1)" ] || fail "$prefix/$1 differs from the file written"
+	etag=$(printf '%s' "$etag" | tr -d '"')
+	[[ $etag =~ ^[0-9a-f]{32}$ ]] || fail "$prefix/$1's ETag ($etag) is not an md5, so it cannot be checked"
+	[ "$etag" = "$(md5sum < "$1" | cut -d' ' -f1)" ] || fail "$prefix/$1 differs from the file written"
 }
 for f in "${parts[@]}"; do upload "$f" application/gzip; done
 upload sitemapindex.xml application/xml
@@ -126,22 +168,8 @@ echo "sitemaps: ${#parts[@]} files and sitemapindex.xml uploaded to $prefix/ on 
 rm -f sitemapindex.xml "${parts[@]}"
 '''
 				}
-				sh "sudo service solr stop"
-				sh "sudo service solr start"
 		        }
 		    }
-		}
-		// Archive everything on S3.
-		stage('Post: Archive Outputs'){
-			steps{
-				script{
-					def releaseVersion = utils.getReleaseVersion()
-					def dataFiles = ["ebeye.xml", "ebeyecovid.xml", "icons-v${releaseVersion}.tar"]
-					def logFiles = []
-					def foldersToDelete = []
-					utils.cleanUpAndArchiveBuildFiles("search_indexer", dataFiles, logFiles, foldersToDelete)
-				}
-			}
 		}
 	}
 }
