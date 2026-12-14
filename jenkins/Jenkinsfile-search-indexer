@@ -48,7 +48,8 @@ pipeline{
 		}
 
 		// Optimise indexes to reduce memory usage and boost performances
-        stage('Main: Optimize SOLR cores'){
+        /*
+		stage('Main: Optimize SOLR cores'){
             steps{
                 script{
                     withCredentials([usernamePassword(credentialsId: 'solrUsernamePassword', passwordVariable: 'solrPass', usernameVariable: 'solrUser')]){
@@ -58,6 +59,7 @@ pipeline{
                 }
             }
         }
+		*/
 
 		// Gzips both ebeye.xml and ebeye-covid.xml files, and then moves them, along with Icons folder, to the downloads folder.
 		stage('Post: Move ebeye and Icons txt files to download'){
